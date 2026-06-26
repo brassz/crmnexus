@@ -1,0 +1,63 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: crmnexus-redis
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    restart: unless-stopped
+    networks:
+      - crmnexus
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: crmnexus-api
+    ports:
+      - '127.0.0.1:3001:3001'
+    env_file:
+      - ./backend/.env.production
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - REDIS_URL=redis://redis:6379
+      - EVOLUTION_API_URL=http://evolution-api:8080
+    depends_on:
+      - redis
+    restart: unless-stopped
+    volumes:
+      - uploads_data:/app/uploads
+    networks:
+      - crmnexus
+      - botchat_default
+    healthcheck:
+      test: ['CMD', 'curl', '-sf', 'http://localhost:3001/api/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: /api
+    container_name: crmnexus-web
+    ports:
+      - '127.0.0.1:3100:80'
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - crmnexus
+
+networks:
+  crmnexus:
+    driver: bridge
+  botchat_default:
+    external: true
+
+volumes:
+  redis_data:
+  uploads_data:
