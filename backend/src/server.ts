@@ -13,6 +13,7 @@ import { config } from './config/index.js';
 import routes from './presentation/routes/index.js';
 import { errorHandler } from './presentation/middlewares/validate.middleware.js';
 import { startWebhookWorker } from './infrastructure/queue/webhook.queue.js';
+import { startCampaignWorker } from './infrastructure/queue/campaign.queue.js';
 
 const app = express();
 const httpServer = createServer(app);
@@ -80,6 +81,13 @@ if (config.env !== 'test') {
     console.log('Webhook worker started');
   } catch (err) {
     console.warn('Webhook worker failed to start (Redis may be unavailable):', err);
+  }
+
+  try {
+    startCampaignWorker();
+    console.log('Campaign worker started');
+  } catch (err) {
+    console.warn('Campaign worker failed to start (Redis may be unavailable):', err);
   }
 }
 

@@ -10,6 +10,7 @@ import { ClientsPage } from '@/pages/ClientsPage';
 import { LeadsPage } from '@/pages/LeadsPage';
 import { WhatsAppPage } from '@/pages/WhatsAppPage';
 import { AutomationsPage } from '@/pages/AutomationsPage';
+import { DisparosPage } from '@/pages/DisparosPage';
 import { PlaceholderPage } from '@/pages/PlaceholderPage';
 
 const queryClient = new QueryClient({
@@ -44,7 +45,8 @@ export function AppRoutes() {
         <Route path="/calendar" element={<PlaceholderPage title="Agenda" description="Calendário e compromissos" />} />
         <Route path="/tasks" element={<PlaceholderPage title="Tarefas" description="Gestão de tarefas e delegação" />} />
         <Route path="/financial" element={<PlaceholderPage title="Financeiro" description="Receitas, despesas e fluxo de caixa" />} />
-        <Route path="/campaigns" element={<PlaceholderPage title="Campanhas" description="Disparo em massa e segmentação" />} />
+        <Route path="/campaigns" element={<DisparosPage />} />
+        <Route path="/disparos" element={<DisparosPage />} />
         <Route path="/automations" element={<AutomationsPage />} />
         <Route path="/reports" element={<PlaceholderPage title="Relatórios" description="Relatórios e exportação" />} />
         <Route path="/settings" element={<PlaceholderPage title="Configurações" description="Empresa, usuários e integrações" />} />
