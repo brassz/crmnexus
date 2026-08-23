@@ -264,9 +264,18 @@ export class CampaignService {
       throw new Error(contactsError?.message || 'Erro ao enfileirar contatos');
     }
 
-    // Guarda mensagens personalizadas no error_message temporariamente? Melhor metadata.
-    // Como não há coluna message, re-interpolamos no worker a partir do template + contact_name.
+    const messageByLeadId = new Map(contacts.map((c) => [c.lead_id, c.message]));
+
     for (const contact of insertedContacts) {
+      const personalized =
+        (contact.lead_id && messageByLeadId.get(contact.lead_id)) ||
+        interpolateTemplate(template.content, {
+          nome: contact.contact_name || contact.phone,
+          name: contact.contact_name || contact.phone,
+          titulo: contact.contact_name || '',
+          title: contact.contact_name || '',
+        });
+
       await enqueueCampaignContact({
         campaignId: campaign.id,
         contactId: contact.id,
@@ -275,12 +284,7 @@ export class CampaignService {
         instanceName: instance.instance_name,
         phone: contact.phone,
         contactName: contact.contact_name || contact.phone,
-        message: interpolateTemplate(template.content, {
-          nome: contact.contact_name || contact.phone,
-          name: contact.contact_name || contact.phone,
-          titulo: contact.contact_name || '',
-          title: contact.contact_name || '',
-        }),
+        message: personalized,
       });
     }
 
