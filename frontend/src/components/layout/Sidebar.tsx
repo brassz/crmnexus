@@ -29,7 +29,7 @@ const navItems = [
   { to: '/calendar', icon: Calendar, label: 'Agenda' },
   { to: '/tasks', icon: CheckSquare, label: 'Tarefas' },
   { to: '/financial', icon: DollarSign, label: 'Financeiro' },
-  { to: '/campaigns', icon: Megaphone, label: 'Campanhas' },
+  { to: '/disparos', icon: Megaphone, label: 'Disparos' },
   { to: '/automations', icon: Zap, label: 'Automações' },
   { to: '/reports', icon: BarChart3, label: 'Relatórios' },
   { to: '/settings', icon: Settings, label: 'Configurações' },

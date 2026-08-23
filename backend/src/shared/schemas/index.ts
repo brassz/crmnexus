@@ -100,8 +100,22 @@ export const convertConversationSchema = z.object({
   value: z.number().min(0).default(0),
 });
 
+export const messageTemplateSchema = z.object({
+  name: z.string().min(2, 'Nome do template é obrigatório'),
+  content: z.string().min(1, 'Conteúdo do template é obrigatório'),
+});
+
+export const createDisparoSchema = z.object({
+  name: z.string().min(2).optional(),
+  instance_id: z.string().uuid('Selecione uma conexão'),
+  template_id: z.string().uuid('Selecione um template'),
+  lead_ids: z.array(z.string().uuid()).min(1, 'Selecione ao menos um lead'),
+});
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type ClientInput = z.infer<typeof clientSchema>;
 export type LeadInput = z.infer<typeof leadSchema>;
 export type TaskInput = z.infer<typeof taskSchema>;
+export type MessageTemplateInput = z.infer<typeof messageTemplateSchema>;
+export type CreateDisparoInput = z.infer<typeof createDisparoSchema>;

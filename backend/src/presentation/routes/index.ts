@@ -5,6 +5,7 @@ import dashboardRoutes from './dashboard.routes.js';
 import whatsappRoutes from './whatsapp.routes.js';
 import leadRoutes from './lead.routes.js';
 import automationRoutes from './automation.routes.js';
+import campaignRoutes from './campaign.routes.js';
 
 const router = Router();
 
@@ -14,6 +15,7 @@ router.use('/dashboard', dashboardRoutes);
 router.use('/whatsapp', whatsappRoutes);
 router.use('/leads', leadRoutes);
 router.use('/automations', automationRoutes);
+router.use('/campaigns', campaignRoutes);
 
 router.get('/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
