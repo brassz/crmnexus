@@ -12,7 +12,8 @@ import swaggerUi from 'swagger-ui-express';
 import { config } from './config/index.js';
 import routes from './presentation/routes/index.js';
 import { errorHandler } from './presentation/middlewares/validate.middleware.js';
-import { startWebhookWorker } from './infrastructure/queue/webhook.queue.js';
+import { startWebhookWorker, startWebhookRecovery, startInboundAutomationPoll, reregisterInstanceWebhooks } from './infrastructure/queue/webhook.queue.js';
+import { AutomationService } from './application/services/automation.service.js';
 
 const app = express();
 const httpServer = createServer(app);
@@ -47,6 +48,7 @@ app.use(
   rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 200,
+    skip: (req) => req.originalUrl.includes('/whatsapp/webhook'),
     message: { success: false, error: 'Muitas requisições, tente novamente mais tarde' },
   })
 );
@@ -77,10 +79,29 @@ app.use(errorHandler);
 if (config.env !== 'test') {
   try {
     startWebhookWorker();
+    startWebhookRecovery();
+    startInboundAutomationPoll();
     console.log('Webhook worker started');
   } catch (err) {
     console.warn('Webhook worker failed to start (Redis may be unavailable):', err);
   }
+
+  const automationService = new AutomationService();
+  automationService.ensureActiveForWhatsAppTenants().catch((err) => {
+    console.warn('[Automation] activate on boot:', err instanceof Error ? err.message : err);
+  });
+
+  setTimeout(() => {
+    reregisterInstanceWebhooks().catch((err) => {
+      console.warn('[Webhook] re-registro inicial:', err instanceof Error ? err.message : err);
+    });
+  }, 3000);
+
+  setInterval(() => {
+    reregisterInstanceWebhooks({ quiet: true }).catch((err) => {
+      console.warn('[Webhook] re-registro periódico:', err instanceof Error ? err.message : err);
+    });
+  }, 2 * 60 * 1000);
 }
 
 httpServer.listen(config.port, () => {

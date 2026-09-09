@@ -14,7 +14,11 @@ interface InboundContext {
   instanceName: string;
   conversationId: string;
   messageContent: string;
+  eventId?: string;
+  externalId?: string;
 }
+
+const MAX_NODE_STEPS = 20;
 
 function interpolate(text: string, variables: Record<string, string>): string {
   return text.replace(/\{(\w+)\}/g, (_, key: string) => variables[key] || '');
@@ -42,9 +46,29 @@ export class AutomationExecutorService {
       .eq('tenant_id', ctx.tenantId)
       .single();
 
-    if (!conversation || conversation.status === 'closed' || conversation.is_group) return;
+    if (!conversation || conversation.status === 'closed' || conversation.status === 'pending' || conversation.is_group) return;
 
     let session = await getAutomationSession(ctx.conversationId);
+
+    if (ctx.eventId && session?.last_event_id === ctx.eventId) {
+      return;
+    }
+
+    if (
+      ctx.externalId &&
+      session?.last_inbound_external_id === ctx.externalId &&
+      session.last_event_id
+    ) {
+      return;
+    }
+
+    if (session?.status === 'active' && ctx.eventId && session.trigger_event_id === ctx.eventId) {
+      const flow = await this.loadFlow(session, ctx.tenantId);
+      if (!flow) return;
+      await this.runNode(ctx, session, flow, session.current_node);
+      await this.markProcessed(ctx);
+      return;
+    }
 
     if (!session || session.status !== 'active') {
       if (conversation.assigned_to) return;
@@ -60,9 +84,14 @@ export class AutomationExecutorService {
         current_node: (automation.flow as AutomationFlow).startNode,
         variables: {},
         status: 'active',
+        trigger_event_id: ctx.eventId,
+        last_inbound_external_id: ctx.externalId,
+        sent_nodes: [],
       };
       await saveAutomationSession(session);
+      console.log(`[Automation] started conversation=${ctx.conversationId} automation=${automation.id}`);
       await this.runNode(ctx, session, automation.flow as AutomationFlow, session.current_node);
+      await this.markProcessed(ctx);
       return;
     }
 
@@ -79,7 +108,6 @@ export class AutomationExecutorService {
     const node = flow.nodes[session.current_node];
     if (!node) return;
 
-    // Recuperação: sessão travada em nó de mensagem (envio anterior falhou ao atualizar estado)
     if (node.type === 'message' && node.next) {
       const nextNode = flow.nodes[node.next];
       if (nextNode && (nextNode.type === 'input' || nextNode.type === 'menu')) {
@@ -87,22 +115,35 @@ export class AutomationExecutorService {
         if (updated) {
           await this.processInput(ctx, updated, flow, nextNode, content);
         }
+        await this.markProcessed(ctx);
         return;
       }
     }
 
     await this.processInput(ctx, session, flow, node, content);
+    await this.markProcessed(ctx);
   }
 
-  private async findStartableAutomation(tenantId: string, conversationId: string) {
-    const { count } = await this.db
-      .from('messages')
-      .select('id', { count: 'exact', head: true })
-      .eq('conversation_id', conversationId)
-      .eq('direction', 'inbound');
+  private async markProcessed(ctx: InboundContext) {
+    if (!ctx.eventId && !ctx.externalId) return;
+    await updateAutomationSession(ctx.conversationId, {
+      last_event_id: ctx.eventId,
+      last_inbound_external_id: ctx.externalId,
+    });
+  }
 
-    const isFirstInbound = (count || 0) <= 1;
+  private async loadFlow(session: AutomationSession, tenantId: string): Promise<AutomationFlow | null> {
+    const { data: automation } = await this.db
+      .from('automations')
+      .select('id, flow, is_active')
+      .eq('id', session.automation_id)
+      .eq('tenant_id', tenantId)
+      .single();
+    if (!automation?.is_active) return null;
+    return automation.flow as AutomationFlow;
+  }
 
+  private async findStartableAutomation(tenantId: string, _conversationId: string) {
     const { data: automations } = await this.db
       .from('automations')
       .select('id, flow, trigger_config')
@@ -111,13 +152,7 @@ export class AutomationExecutorService {
       .eq('trigger_type', 'message_received')
       .order('created_at', { ascending: true });
 
-    for (const automation of automations || []) {
-      const config = automation.trigger_config as { scope?: string };
-      if (config?.scope === 'new_conversation' && !isFirstInbound) continue;
-      return automation;
-    }
-
-    return null;
+    return automations?.[0] || null;
   }
 
   private async processInput(
@@ -128,10 +163,15 @@ export class AutomationExecutorService {
     content: string
   ) {
     if (node.type === 'input') {
+      if (ctx.eventId && session.last_input_event_id === ctx.eventId) {
+        await this.runNode(ctx, session, flow, node.next);
+        return;
+      }
       const variables = { ...session.variables, [node.variable]: content };
       const updated = await updateAutomationSession(ctx.conversationId, {
         variables,
         current_node: node.next,
+        last_input_event_id: ctx.eventId,
       });
       if (!updated) return;
       await this.runNode(ctx, updated, flow, node.next);
@@ -139,6 +179,12 @@ export class AutomationExecutorService {
     }
 
     if (node.type === 'menu') {
+      if (ctx.eventId && session.last_input_event_id === ctx.eventId) {
+        const choice = session.variables[node.variable];
+        const nextNode = choice ? node.options[choice] : undefined;
+        if (nextNode) await this.runNode(ctx, session, flow, nextNode);
+        return;
+      }
       const choice = normalizeMenuChoice(content);
       const nextNode = node.options[choice];
       if (!nextNode) {
@@ -149,6 +195,7 @@ export class AutomationExecutorService {
       const updated = await updateAutomationSession(ctx.conversationId, {
         variables,
         current_node: nextNode,
+        last_input_event_id: ctx.eventId,
       });
       if (!updated) return;
       await this.runNode(ctx, updated, flow, nextNode);
@@ -159,14 +206,26 @@ export class AutomationExecutorService {
     ctx: InboundContext,
     session: AutomationSession,
     flow: AutomationFlow,
-    nodeId: string
+    nodeId: string,
+    depth = 0
   ) {
+    if (!nodeId || depth >= MAX_NODE_STEPS) return;
+
     const node = flow.nodes[nodeId];
     if (!node) return;
 
     if (node.type === 'message') {
-      await updateAutomationSession(ctx.conversationId, { current_node: node.next });
-      await this.sendAutomationMessage(ctx, interpolate(node.text, session.variables));
+      const alreadySent = session.sent_nodes?.includes(nodeId);
+      if (!alreadySent) {
+        await this.sendAutomationMessage(ctx, interpolate(node.text, session.variables));
+        session.sent_nodes = [...(session.sent_nodes || []), nodeId];
+      }
+      const updated = await updateAutomationSession(ctx.conversationId, {
+        current_node: node.next,
+        sent_nodes: session.sent_nodes,
+      });
+      const nextSession = updated || { ...session, current_node: node.next };
+      await this.runNode(ctx, nextSession, flow, node.next, depth + 1);
       return;
     }
 
@@ -176,12 +235,19 @@ export class AutomationExecutorService {
     }
 
     if (node.type === 'handoff') {
-      await this.sendAutomationMessage(ctx, interpolate(node.text, session.variables));
+      if (!session.sent_nodes?.includes(nodeId)) {
+        await this.sendAutomationMessage(ctx, interpolate(node.text, session.variables));
+        session.sent_nodes = [...(session.sent_nodes || []), nodeId];
+      }
       await this.db.from('conversations').update({
         status: 'pending',
         contact_name: session.variables.nome || undefined,
       }).eq('id', ctx.conversationId);
-      await updateAutomationSession(ctx.conversationId, { status: 'handed_off', current_node: nodeId });
+      await updateAutomationSession(ctx.conversationId, {
+        status: 'handed_off',
+        current_node: nodeId,
+        sent_nodes: session.sent_nodes,
+      });
       await this.logExecution(session.automation_id, ctx, 'handoff');
       return;
     }

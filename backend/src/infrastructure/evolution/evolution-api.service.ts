@@ -85,6 +85,35 @@ export class EvolutionApiService {
     );
   }
 
+  async fetchInstances(): Promise<Array<{
+    instanceName: string;
+    status: string;
+    phone?: string;
+    profileName?: string;
+  }>> {
+    const res = await this.client.get('/instance/fetchInstances');
+    if (res.status >= 400) {
+      throw new Error(`Erro ao listar instâncias: HTTP ${res.status}`);
+    }
+    const list = this.unwrapList<Record<string, unknown>>(res.data);
+    return list.map((row) => {
+      const nested = (row.instance && typeof row.instance === 'object'
+        ? row.instance
+        : row) as Record<string, unknown>;
+      const instanceName = String(
+        nested.instanceName || nested.name || row.instanceName || row.name || ''
+      );
+      const rawStatus = String(
+        nested.status || nested.connectionStatus || row.status || row.connectionStatus || 'disconnected'
+      ).toLowerCase();
+      const status = rawStatus === 'open' || rawStatus === 'connected' ? 'connected' : rawStatus;
+      const owner = String(nested.owner || nested.ownerJid || nested.wuid || '');
+      const phone = owner.split('@')[0] || undefined;
+      const profileName = typeof nested.profileName === 'string' ? nested.profileName : undefined;
+      return { instanceName, status, phone, profileName };
+    }).filter((item) => item.instanceName);
+  }
+
   async getQrCode(instanceName: string) {
     return this.connectInstance(instanceName);
   }
@@ -132,17 +161,60 @@ export class EvolutionApiService {
   }
 
   async setWebhook(instanceName: string, webhookUrl: string, events: string[]) {
-    return this.request(
-      () => this.client.post(`/webhook/set/${instanceName}`, {
+    const bodies: Record<string, unknown>[] = [
+      {
+        enabled: true,
+        url: webhookUrl,
+        webhookByEvents: false,
+        webhookBase64: false,
+        events,
+      },
+      {
+        webhook: {
+          enabled: true,
+          url: webhookUrl,
+          byEvents: false,
+          base64: false,
+          events,
+        },
+      },
+      {
         webhook: {
           enabled: true,
           url: webhookUrl,
           webhookByEvents: false,
           events,
         },
-      }),
-      'configurar webhook'
-    );
+      },
+    ];
+
+    let lastError = 'formato de webhook não aceito';
+    for (const body of bodies) {
+      try {
+        const res = await this.client.post(`/webhook/set/${instanceName}`, body);
+        if (res.status < 400 && !this.isErrorResponse((res.data || {}) as Record<string, unknown>)) {
+          return res.data;
+        }
+        lastError = this.formatEvolutionError((res.data || {}) as Record<string, unknown>);
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    throw new Error(`${lastError} (configurar webhook)`);
+  }
+
+  unwrapList<T>(data: unknown): T[] {
+    if (Array.isArray(data)) return data as T[];
+    if (!data || typeof data !== 'object') return [];
+    const obj = data as Record<string, unknown>;
+    for (const key of ['data', 'chats', 'contacts', 'messages', 'records', 'response']) {
+      if (Array.isArray(obj[key])) return obj[key] as T[];
+    }
+    const nested = obj.messages;
+    if (nested && typeof nested === 'object' && Array.isArray((nested as Record<string, unknown>).records)) {
+      return (nested as Record<string, unknown>).records as T[];
+    }
+    return [];
   }
 
   async findChats(instanceName: string) {
@@ -150,7 +222,19 @@ export class EvolutionApiService {
     if (res.status >= 400) {
       throw new Error(`Erro ao buscar conversas: HTTP ${res.status}`);
     }
-    return Array.isArray(res.data) ? res.data : [];
+    return this.unwrapList(res.data);
+  }
+
+  async findMessages(instanceName: string, remoteJid: string, limit = 10) {
+    const res = await this.client.post(
+      `/chat/findMessages/${instanceName}`,
+      { where: { key: { remoteJid } }, limit },
+      { timeout: 20000 }
+    );
+    if (res.status >= 400) {
+      throw new Error(`Erro ao buscar mensagens: HTTP ${res.status}`);
+    }
+    return this.unwrapList(res.data);
   }
 
   async findContacts(instanceName: string) {
@@ -158,7 +242,7 @@ export class EvolutionApiService {
     if (res.status >= 400) {
       throw new Error(`Erro ao buscar contatos: HTTP ${res.status}`);
     }
-    return Array.isArray(res.data) ? res.data : [];
+    return this.unwrapList(res.data);
   }
 
   async fetchProfile(instanceName: string, number: string) {

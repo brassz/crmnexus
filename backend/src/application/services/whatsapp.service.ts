@@ -189,7 +189,8 @@ export function extractMessageContent(message?: Record<string, unknown>): { cont
 export async function upsertConversationFromMessage(
   instance: { id: string; tenant_id: string; instance_name: string },
   msg: EvolutionMessageData,
-  contactsCache?: Map<string, string>
+  contactsCache?: Map<string, string>,
+  options?: { skipRemoteLookup?: boolean }
 ): Promise<{
   conversationId: string;
   content: string;
@@ -204,18 +205,23 @@ export async function upsertConversationFromMessage(
   const isGroup = jid.endsWith('@g.us');
   const altJid = key.remoteJidAlt || (key.remoteJid !== jid ? key.remoteJid : undefined);
 
-  const contact = await resolveContactInfo(instance.instance_name, jid, {
-    pushName: msg.pushName,
-    fromMe: key.fromMe,
-    altJid,
-    contactsCache,
-  });
+  const skipRemoteLookup = options?.skipRemoteLookup === true;
+  const phone = resolvePhone(jid);
+  const hintName = isUsablePushName(msg.pushName, key.fromMe) ? msg.pushName!.trim() : undefined;
+  const contact: { name: string; phone: string; picture?: string } = skipRemoteLookup
+    ? { name: hintName || phone, phone }
+    : await resolveContactInfo(instance.instance_name, jid, {
+      pushName: msg.pushName,
+      fromMe: key.fromMe,
+      altJid,
+      contactsCache,
+    });
 
   let conversationId: string;
 
   const { data: existingConv } = await db
     .from('conversations')
-    .select('id')
+    .select('id, contact_name')
     .eq('instance_id', instance.id)
     .eq('remote_jid', jid)
     .maybeSingle();
@@ -242,12 +248,18 @@ export async function upsertConversationFromMessage(
     conversationId = newConv.id;
   }
 
-  await db.from('conversations').update({
-    contact_name: contact.name,
+  const conversationPatch: Record<string, unknown> = {
     contact_phone: contact.phone,
-    contact_picture_url: contact.picture,
     updated_at: new Date().toISOString(),
-  }).eq('id', conversationId);
+  };
+  const hasRealName = contact.name && contact.name !== contact.phone;
+  if (hasRealName || !existingConv?.contact_name) {
+    conversationPatch.contact_name = contact.name;
+  }
+  if (contact.picture) {
+    conversationPatch.contact_picture_url = contact.picture;
+  }
+  await db.from('conversations').update(conversationPatch).eq('id', conversationId);
 
   const { content, type } = extractMessageContent(msg.message);
   const externalId = key.id;
@@ -373,6 +385,66 @@ export class WhatsAppService {
       total += result.synced;
     }
     return { synced: total };
+  }
+
+  async syncLinkedEvolutionInstances() {
+    let remote: Array<{ instanceName: string; status: string; phone?: string; profileName?: string }>;
+    try {
+      remote = await evolutionApi.fetchInstances();
+    } catch (err) {
+      console.warn('[WhatsApp] fetchInstances:', err instanceof Error ? err.message : err);
+      return { imported: 0, updated: 0 };
+    }
+
+    const { data: tenants } = await this.db.from('tenants').select('id').eq('is_active', true);
+    if (!tenants?.length) return { imported: 0, updated: 0 };
+
+    const { data: existing } = await this.db.from('whatsapp_instances').select('id, instance_name, status, tenant_id');
+    const byName = new Map((existing || []).map((row) => [row.instance_name as string, row]));
+
+    let imported = 0;
+    let updated = 0;
+
+    for (const item of remote) {
+      const current = byName.get(item.instanceName);
+      const status = item.status === 'connected' ? 'connected' : item.status === 'connecting' ? 'connecting' : 'disconnected';
+
+      if (current) {
+        const patch: Record<string, unknown> = {};
+        if (current.status !== status) patch.status = status;
+        if (item.phone) patch.phone_number = item.phone;
+        if (item.profileName) patch.profile_name = item.profileName;
+        if (status === 'connected') patch.last_connected_at = new Date().toISOString();
+        if (Object.keys(patch).length) {
+          await this.db.from('whatsapp_instances').update(patch).eq('id', current.id);
+          updated++;
+        }
+        continue;
+      }
+
+      const tenantId =
+        tenants.find((t) => item.instanceName.startsWith(String(t.id).slice(0, 8)))?.id ||
+        tenants[0].id;
+
+      const { error } = await this.db.from('whatsapp_instances').insert({
+        tenant_id: tenantId,
+        name: item.profileName || item.instanceName,
+        instance_name: item.instanceName,
+        phone_number: item.phone || null,
+        profile_name: item.profileName || null,
+        status,
+        last_connected_at: status === 'connected' ? new Date().toISOString() : null,
+        settings: { source: 'evolution-sync', provider: 'datacrazy' },
+      });
+      if (error) {
+        console.warn('[WhatsApp] import instance', item.instanceName, error.message);
+        continue;
+      }
+      imported++;
+      console.log(`[WhatsApp] instância DataCrazy/Evolution vinculada: ${item.instanceName}`);
+    }
+
+    return { imported, updated };
   }
 
   async convertToCrm(

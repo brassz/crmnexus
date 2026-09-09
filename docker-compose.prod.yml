@@ -23,6 +23,11 @@ services:
       - PORT=3001
       - REDIS_URL=redis://redis:6379
       - EVOLUTION_API_URL=http://evolution-api:8080
+      - WEBHOOK_BASE_URL=http://crmnexus-api:3001
+      - OLLAMA_URL=http://host.docker.internal:11434
+      - OLLAMA_MODEL=llama3.1:latest
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     depends_on:
       - redis
     restart: unless-stopped

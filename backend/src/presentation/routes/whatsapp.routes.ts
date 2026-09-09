@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { getSupabaseAdmin } from '../../infrastructure/database/supabase.js';
 import { evolutionApi } from '../../infrastructure/evolution/evolution-api.service.js';
-import { enqueueWebhookEvent } from '../../infrastructure/queue/webhook.queue.js';
+import { ingestWebhook, EVOLUTION_WEBHOOK_EVENTS } from '../../infrastructure/queue/webhook.queue.js';
 import { config } from '../../config/index.js';
 import { WhatsAppService, resolveSendRecipient } from '../../application/services/whatsapp.service.js';
 import { authenticate, tenantGuard, authorize } from '../middlewares/auth.middleware.js';
@@ -12,44 +12,13 @@ const router = Router();
 const db = getSupabaseAdmin();
 const whatsappService = new WhatsAppService();
 
-// Webhook público (Evolution API)
-router.post(
-  '/webhook/:instanceName',
-  asyncHandler(async (req: Request, res: Response) => {
-    const { instanceName } = req.params;
-    const eventType = (req.body.event || req.body.type || 'unknown') as string;
-
-    const { data: instance } = await db
-      .from('whatsapp_instances')
-      .select('id, tenant_id')
-      .eq('instance_name', instanceName)
-      .single();
-
-    const { data: event } = await db
-      .from('webhook_events')
-      .insert({
-        tenant_id: instance?.tenant_id,
-        instance_id: instance?.id,
-        event_type: eventType,
-        payload: req.body,
-        status: 'pending',
-      })
-      .select()
-      .single();
-
-    if (event) {
-      await enqueueWebhookEvent({
-        eventId: event.id,
-        tenantId: instance?.tenant_id,
-        instanceId: instance?.id,
-        eventType,
-        payload: req.body,
-      });
-    }
-
-    res.status(200).json({ received: true });
-  })
-);
+// Webhook público (Evolution API) — responde na hora e processa no próprio processo, sem depender de login no CRM
+router.post('/webhook/:instanceName', (req: Request, res: Response) => {
+  res.status(200).json({ received: true });
+  ingestWebhook(String(req.params.instanceName || ''), req.body || {}).catch((err) => {
+    console.error('[Webhook] ingest:', err instanceof Error ? err.message : err);
+  });
+});
 
 router.use(authenticate, tenantGuard);
 
@@ -82,16 +51,11 @@ router.post(
       }
     }
 
-    const webhookUrl = `${config.apiUrl}/api/whatsapp/webhook/${fullInstanceName}`;
+    const webhookUrl = `${config.webhookBaseUrl}/api/whatsapp/webhook/${fullInstanceName}`;
     try {
-      await evolutionApi.setWebhook(fullInstanceName, webhookUrl, [
-        'MESSAGES_UPSERT',
-        'CONNECTION_UPDATE',
-        'QRCODE_UPDATED',
-        'MESSAGES_UPDATE',
-      ]);
-    } catch {
-      // webhook opcional — instância pode funcionar sem
+      await evolutionApi.setWebhook(fullInstanceName, webhookUrl, EVOLUTION_WEBHOOK_EVENTS);
+    } catch (err) {
+      console.error('[Webhook] falha ao configurar', webhookUrl, err instanceof Error ? err.message : err);
     }
 
     const { data, error } = await db

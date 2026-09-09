@@ -30,6 +30,8 @@ export const config = {
     url: process.env.REDIS_URL || 'redis://localhost:6379',
   },
 
+  webhookBaseUrl: (process.env.WEBHOOK_BASE_URL || process.env.API_URL || 'http://localhost:3001').replace(/\/$/, ''),
+
   evolution: {
     apiUrl: process.env.EVOLUTION_API_URL || 'http://localhost:8080',
     apiKey: process.env.EVOLUTION_API_KEY || '',

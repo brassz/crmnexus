@@ -20,4 +20,9 @@ export interface AutomationSession {
   current_node: string;
   variables: Record<string, string>;
   status: 'active' | 'completed' | 'handed_off';
+  last_event_id?: string;
+  trigger_event_id?: string;
+  last_input_event_id?: string;
+  last_inbound_external_id?: string;
+  sent_nodes?: string[];
 }
